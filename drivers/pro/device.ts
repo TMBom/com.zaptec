@@ -25,12 +25,7 @@ export class ProCharger extends Homey.Device {
     this.log('ProCharger is initializing');
     const appVersion = this.homey.app.manifest.version;
     this.api = new ZaptecApi(appVersion, this.homey);
-    this.renewToken();
-
-    await this.api.authenticate(
-      this.getSetting('username'),
-      this.getSetting('password'),
-    );
+    await this.renewToken();
 
     await this.migrateClass();
     await this.migrateCapabilities();
@@ -295,11 +290,11 @@ export class ProCharger extends Homey.Device {
   /**
    * Renew the access token to the API
    */
-  protected renewToken() {
+  protected async renewToken(): Promise<void> {
     if (this.api === undefined) {
       if (this.tokenRenewalTimeout === undefined) {
         // retry in 30 seconds
-        this.tokenRenewalTimeout = setTimeout(this.renewToken.bind(this), 30);
+        this.tokenRenewalTimeout = setTimeout(this.renewToken.bind(this), 30_000);
       }
 
       this.logToDebug(`API class not created yet`);
@@ -309,8 +304,9 @@ export class ProCharger extends Homey.Device {
     clearTimeout(this.tokenRenewalTimeout);
     this.tokenRenewalTimeout = undefined;
 
-    // We renew the token by simply authenticating again.
-    this.api
+    // We renew the token by simply authenticating again. Errors are caught
+    // and retried, so callers awaiting this never see a rejection.
+    await this.api
       .authenticate(this.getSetting('username'), this.getSetting('password'))
       .then((expires) => {
         // Renew 30 seconds before expiry

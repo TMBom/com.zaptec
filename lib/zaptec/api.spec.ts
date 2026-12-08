@@ -27,4 +27,19 @@ describe('Zaptec API Client', () => {
     await api.authenticate('test', '123');
     await api.getChargers({});
   });
+
+  it('should retry authentication on transient 503 responses', async () => {
+    const scope = nock('https://api.zaptec.com')
+      .post('/oauth/token')
+      .reply(503, 'Service Unavailable', { 'Retry-After': '0' })
+      .post('/oauth/token')
+      .reply(200, {
+        access_token: 'RETRIED_TOKEN',
+        token_type: 'Bearer',
+        expires_in: 9000,
+      });
+
+    assert.strictEqual(await api.authenticate('test', '123'), 9000);
+    assert.ok(scope.isDone());
+  });
 });

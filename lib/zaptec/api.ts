@@ -88,7 +88,7 @@ async function request(
 }
 
 /**
- * Perform a HTTP request against the Zaptec API and handle 429 responses with backoff
+ * Perform a HTTP request against the Zaptec API and retry transient (429/502/503/504) responses with backoff
  *
  * This is a convenience function to promisify the HTTP API, alongside sane defaults.
  *
@@ -118,24 +118,27 @@ async function requestWithBackoff(
   while (retries < maxRetries) {
     try {
       const response = await request(path, options, data);
-
-      // Handle nginx errors (500, 502, 503, 504)
       const statusCode = response.response.statusCode || 0;
-      if ([500, 502, 503, 504].includes(statusCode) && response.data.includes('nginx')) {
-        await delay(backoff);
-        backoff *= 2;
-        retries += 1;
-        continue;
-      }
 
-      // If not a 429 response, return immediately
-      if (response.response.statusCode !== 429) return response;
+      // Retry transient errors (rate limiting and upstream/gateway failures,
+      // e.g. 503 from /oauth/token). Plain 500 is only retried when it comes
+      // from nginx, since Zaptec uses 500 for application-level errors.
+      const isTransient = [429, 502, 503, 504].includes(statusCode)
+        || (statusCode === 500 && response.data.includes('nginx'));
+      if (!isTransient) return response;
+
+      lastError = new Error(`Zaptec API responded with HTTP ${statusCode}`);
 
       // If retry after header is set, use that value
       const retryAfter = response.response.headers['retry-after'];
-      if (retryAfter !== undefined && retryAfter) {
+      if (retryAfter) {
         const retryAfterSeconds = Number(retryAfter);
-        if (!Number.isNaN(retryAfterSeconds)) backoff = retryAfterSeconds * 1000;
+        if (!Number.isNaN(retryAfterSeconds)) {
+          backoff = retryAfterSeconds * 1000;
+        } else {
+          const retryAt = Date.parse(retryAfter);
+          if (!Number.isNaN(retryAt)) backoff = Math.max(retryAt - Date.now(), 0);
+        }
       }
 
       // Wait and increase backoff time
